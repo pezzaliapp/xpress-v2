@@ -143,7 +143,7 @@
   #articoli-table td:nth-child(5)::before { content: "Sc.2 %"; }
   #articoli-table td:nth-child(6)::before { content: "Sc. Cliente %"; }
   #articoli-table td:nth-child(7)::before { content: "Margine %"; }
-  #articoli-table td:nth-child(8)::before { content: "Totale"; }
+  #articoli-table td:nth-child(8)::before { content: "Netto"; }
   #articoli-table td:nth-child(9)::before { content: "Trasporto"; }
   #articoli-table td:nth-child(10)::before{ content: "Installazione"; }
   #articoli-table td:nth-child(11)::before{ content: "Qtà"; }

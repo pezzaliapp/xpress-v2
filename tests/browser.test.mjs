@@ -226,7 +226,7 @@ async function main() {
       const row = document.querySelector('#articoli-table tbody tr');
       return {
         righe: document.querySelectorAll('#articoli-table tbody tr').length,
-        netto: row.querySelector('.cell-totaleNetto').textContent,
+        netto: (row.querySelector('.cell-totaleNetto input') || {}).value,
         granTot: row.querySelector('.cell-granTot').textContent,
         totali: document.getElementById('totaleGenerale').textContent,
         eqDisc: document.getElementById('smartEquivalentDiscount').textContent,
@@ -234,7 +234,7 @@ async function main() {
       };
     })()`);
   ok('articolo aggiunto in tabella', calcoli.righe === 1, calcoli.righe);
-  ok('calcolo netto 4380 -20% -10% = 3153.60', calcoli.netto === '3153.60€', calcoli.netto);
+  ok('calcolo netto 4380 -20% -10% = 3153.60', calcoli.netto === '3153,60', calcoli.netto);
   ok('calcolo totale (4204.80+370)*2 = 9149.60', calcoli.granTot === '9149.60€', calcoli.granTot);
   ok('totali generali aggiornati', calcoli.totali.includes('9149.60'), calcoli.totali);
   ok('sconto equivalente cliente calcolato', /%$/.test(calcoli.eqDisc.trim()), calcoli.eqDisc);

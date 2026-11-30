@@ -190,6 +190,20 @@
 <span id="smartEquivalentDiscount">—</span>
 </div>
 </div>
+<details class="xp-pacchetto" id="pacchetto-box">
+<summary>Pacchetto / promo combinata</summary>
+<p class="muted xp-note">Per vendere più articoli insieme a un prezzo speciale. Il netto di ogni articolo si può anche scrivere direttamente nella colonna «Netto» della tabella: vale solo per questo preventivo, il listino non cambia.</p>
+<label for="pkNome">Nome del pacchetto (titolo del preventivo)</label>
+<input autocomplete="off" id="pkNome" placeholder="es. PROMO COMBINATA" type="text"/>
+<label for="pkNote">Note (compaiono nel preventivo)</label>
+<textarea id="pkNote" placeholder="es. Helper B già montato – Trasporto con scarico" rows="2"></textarea>
+<label for="pkNetto">Netto totale degli articoli € (senza trasporto e installazione)</label>
+<div class="pk-row">
+<input autocomplete="off" id="pkNetto" inputmode="decimal" placeholder="es. 2500" type="text"/>
+<button id="pkApplica" type="button">Distribuisci sul pacchetto</button>
+</div>
+<p aria-live="polite" class="pk-esito" id="pkEsito"></p>
+</details>
 <table border="1" id="articoli-table">
 <thead>
 <tr>
@@ -201,7 +215,7 @@
 <!-- ✅ NEW -->
 <th data-col="scontoCliente" title="Sconto cliente %">Sc.Cliente%</th>
 <th data-col="margine" title="Margine %">Marg.%</th>
-<th data-col="totaleNetto" title="Totale">Totale</th>
+<th data-col="totaleNetto" title="Prezzo netto (si può scrivere)">Netto</th>
 <th data-col="trasporto" title="Trasporto">Trasp.</th>
 <th data-col="installazione" title="Installazione">Inst.</th>
 <th data-col="qta" title="Quantità">Qtà</th>

@@ -684,6 +684,112 @@
     return job;
   }
 
+  // Immagine di una riga del preventivo: prima la foto messa a mano, poi il listino PDF
+  function thumbFor(art) {
+    if (art && art.immagine) return Promise.resolve(art.immagine);
+    if (!art || !hasImgs() || !art.codice) return Promise.resolve(null);
+    return getThumb(art.codice, art.pagine).catch(() => null);
+  }
+
+  // -------------------- FOTO DA FILE (ARTICOLI MANUALI) --------------------
+  // Immagine (JPG/PNG/...) o depliant PDF -> dataURL JPEG, lato massimo 900 px.
+  // Dal PDF si prende la foto del prodotto: la pagina dove compare il codice (se c'è),
+  // la foto più grande; se non se ne trovano, l'intera prima pagina.
+  const FOTO_MAX = 900;
+
+  function canvasToJpeg(canvas) {
+    const url = canvas.toDataURL('image/jpeg', 0.85);
+    canvas.width = canvas.height = 0;
+    return url;
+  }
+
+  function immagineDaImmagine(file) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('Lettura della foto non riuscita.'));
+      fr.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Impossibile usare questo file come foto. Prova con un JPG o PNG.'));
+        img.onload = () => {
+          let w = img.naturalWidth || img.width || FOTO_MAX;
+          let h = img.naturalHeight || img.height || FOTO_MAX;
+          const k = Math.min(1, FOTO_MAX / w, FOTO_MAX / h);
+          w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); // PNG trasparenti: fondo bianco
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvasToJpeg(c));
+        };
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  async function immagineDaPdf(file, codice) {
+    const lib = pdfLib();
+    if (!lib) throw new Error('Lettura PDF non disponibile: usa una foto JPG o PNG.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (!(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) {
+      throw new Error('Il file scelto non è un PDF valido.');
+    }
+    const doc = await lib.getDocument({
+      data: bytes, isEvalSupported: false, disableFontFace: true,
+      useSystemFonts: false, isOffscreenCanvasSupported: false
+    }).promise;
+    try {
+      // pagina: quella col codice dell'articolo, altrimenti la prima
+      const key = normCode(codice);
+      let pageNum = 1;
+      if (key && doc.numPages > 1) {
+        for (let p = 1; p <= Math.min(doc.numPages, 40); p++) {
+          const pg = await doc.getPage(p);
+          const vp = pg.getViewport({ scale: 1 });
+          const codes = await pageCodes(pg, vp, lib).catch(() => []);
+          try { pg.cleanup(); } catch (_) {}
+          if (codes.some(c => c.key === key)) { pageNum = p; break; }
+        }
+      }
+
+      const page = await doc.getPage(pageNum);
+      const vp1 = page.getViewport({ scale: 1 });
+      let boxes = [];
+      try { boxes = await pageImageBoxes(lib, page, vp1); } catch (_) {}
+      const area = b => (b[2] - b[0]) * (b[3] - b[1]);
+      // foto vere (tipo 0) prima dei disegni; niente icone, fasce o immagini minuscole
+      const foto = boxes.filter(b => b[4] === 0 && area(b) > vp1.width * vp1.height * 0.02);
+      const altre = boxes.filter(b => b[4] === 1 && area(b) > vp1.width * vp1.height * 0.02);
+      const scelta = (foto.length ? foto : altre).sort((a, b) => area(b) - area(a))[0];
+      const box = scelta ? scelta.slice(0, 4) : [0, 0, vp1.width, vp1.height];
+
+      const pad = 4;
+      const x0 = Math.max(0, box[0] - pad), y0 = Math.max(0, box[1] - pad);
+      const x1 = Math.min(vp1.width, box[2] + pad), y1 = Math.min(vp1.height, box[3] + pad);
+      const w = x1 - x0, h = y1 - y0;
+      const scale = Math.min(4, FOTO_MAX / Math.max(w, h));
+      const vp = page.getViewport({ scale, offsetX: -x0 * scale, offsetY: -y0 * scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      try { page.cleanup(); } catch (_) {}
+      return canvasToJpeg(canvas);
+    } finally {
+      try { await doc.destroy(); } catch (_) {}
+    }
+  }
+
+  function immagineDaFile(file, codice) {
+    if (!file) return Promise.reject(new Error('Nessun file scelto.'));
+    const isPdf = /pdf$/i.test(file.type || '') || /\.pdf$/i.test(file.name || '');
+    return isPdf ? immagineDaPdf(file, codice) : immagineDaImmagine(file);
+  }
+
   function pageOf(code, pagine) {
     if (state.images) return null;
     const r = resolve(code, pagine);
@@ -800,12 +906,13 @@
     container.classList.add('xp-thumb--empty');
   }
 
-  function fillThumb(imgWrap, code, pagine) {
+  function fillThumb(imgWrap, code, pagine, art) {
     if (!imgWrap) return;
-    if (!hasImgs()) { imgWrap.hidden = true; return; }
+    const own = !!(art && art.immagine);
+    if (!own && !hasImgs()) { imgWrap.hidden = true; return; }
     imgWrap.hidden = false;
     imgWrap.classList.add('xp-thumb--loading');
-    getThumb(code, pagine).then(url => {
+    (own ? Promise.resolve(art.immagine) : getThumb(code, pagine)).then(url => {
       imgWrap.classList.remove('xp-thumb--loading');
       if (!url) { imgWrap.hidden = true; return; }
       imgWrap.classList.remove('xp-thumb--empty');
@@ -820,15 +927,15 @@
     });
   }
 
-  function makeThumbButton(code, pagine) {
+  function makeThumbButton(code, pagine, art) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'xp-thumb';
-    b.title = 'Apri immagine dal listino PDF';
+    b.title = art && art.immagine ? 'Apri la foto dell\'articolo' : 'Apri immagine dal listino PDF';
     b.setAttribute('aria-label', `Immagine articolo ${code}`);
-    b.addEventListener('click', () => openLightbox(code, pagine));
+    b.addEventListener('click', () => openLightbox(code, pagine, art));
     placeholderThumb(b);
-    fillThumb(b, code, pagine);
+    fillThumb(b, code, pagine, art);
     return b;
   }
 
@@ -850,7 +957,7 @@
       txt.textContent = code;
       td.textContent = '';
       wrap.appendChild(txt);
-      if (hasImgs() && code) wrap.appendChild(makeThumbButton(code, art.pagine));
+      if (art.immagine || (hasImgs() && code)) wrap.appendChild(makeThumbButton(code, art.pagine, art));
       td.appendChild(wrap);
     });
   }
@@ -888,13 +995,14 @@
   }
 
   // -------------------- LIGHTBOX --------------------
-  async function openLightbox(code, pagine) {
+  async function openLightbox(code, pagine, art) {
     const lb = el('xpLightbox');
     if (!lb) return;
     const img = el('xpLightboxImg');
     const cap = el('xpLightboxCap');
     const btnPage = el('xpLightboxPage');
-    const p = pageOf(code, pagine);
+    const own = !!(art && art.immagine);
+    const p = own ? null : pageOf(code, pagine);
 
     img.removeAttribute('src');
     cap.textContent = `${code}${p ? ' • pag. ' + p : ''}`;
@@ -909,7 +1017,7 @@
 
     lb.hidden = false;
     document.body.classList.add('xp-noscroll');
-    const url = await getThumb(code, pagine);
+    const url = own ? art.immagine : await getThumb(code, pagine);
     if (url) img.src = url;
   }
 
@@ -1066,7 +1174,7 @@
     } else {
       const n = items.length;
       for (let i = 0; i < n; i++) {
-        const url = hasImgs() ? await getThumb(items[i].codice, items[i].pagine).catch(() => null) : null;
+        const url = await thumbFor(items[i]);
         const lines = doc.splitTextToSize(parts[i + 1], textW);
         const rowH = Math.max(PIC, lines.length * LH) + 6;
         if (y + rowH > H - M) { doc.addPage(); y = M; }
@@ -1164,8 +1272,7 @@
       pre.textContent = report;
       area.appendChild(pre);
     } else {
-      const thumbs = await Promise.all(items.map(a =>
-        hasImgs() ? getThumb(a.codice, a.pagine).catch(() => null) : Promise.resolve(null)));
+      const thumbs = await Promise.all(items.map(a => thumbFor(a)));
 
       for (let i = 0; i < n; i++) {
         const row = document.createElement('div');
@@ -1411,7 +1518,7 @@
   }
 
   window.XpressPDF = {
-    normCode, onTableRendered, stampa, getThumb, pageOf, loadFromFile, unload,
+    normCode, onTableRendered, stampa, getThumb, thumbFor, immagineDaFile, pageOf, loadFromFile, unload,
     _state: state, _resolve: resolve
   };
 

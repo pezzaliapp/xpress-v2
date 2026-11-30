@@ -183,6 +183,11 @@ function sanitizeDecimalTyping(str) {
   return s;
 }
 
+// Importi in euro: solo cifre, punto e virgola (migliaia ammesse, es. "1.320,00")
+function sanitizeImportoTyping(str) {
+  return String(str ?? '').replace(/[^\d,.]/g, '');
+}
+
 // -------------------- SICUREZZA OUTPUT --------------------
 // I dati arrivano da CSV/Excel dell'utente: vanno inseriti come testo, mai come HTML.
 function escapeHtml(val) {
@@ -702,6 +707,7 @@ document.addEventListener("DOMContentLoaded", function () {
   document.getElementById("listino-section").appendChild(manualButton);
 
   bindSmartControls();
+  bindPacchettoUI();
 
   // Se l'utente aveva già attivo il flag, applicalo alla tabella caricata
   if (smartSettings.showClientDiscount) applyClientDiscountMode(true);
@@ -1202,6 +1208,120 @@ function computeRow(articolo) {
     granTotRiga, venduto, differenza, nettoCadSmart };
 }
 
+// -------------------- NETTO SCRITTO A MANO --------------------
+// Si scrive il prezzo netto e l'app ricava lo sconto che porta il prezzo lordo a quel
+// netto: così report, "sconto applicato" e stampa restano coerenti con il resto.
+// Articolo manuale senza prezzo lordo (o con netto più alto): il lordo diventa il netto.
+// Restituisce il netto effettivo (può essere diverso se lo sconto supera il massimo consentito).
+function applicaNettoDigitato(articolo, nettoVoluto) {
+  const netto = Math.max(0, roundTwo(parseDec(nettoVoluto)));
+  let lordo = roundTwo(parseDec(articolo.prezzoLordo || 0));
+  if (!(lordo > 0) || (articolo.manuale && netto > lordo)) {
+    articolo.prezzoLordo = netto;
+    lordo = netto;
+  }
+  if (!(lordo > 0)) {
+    articolo.sconto = 0; articolo.sconto2 = 0; articolo.scontoCliente = 0;
+    return 0;
+  }
+
+  if (smartSettings.showClientDiscount) {
+    const max = XPRESS_AGENT ? AGENT_MAX_DISC : 100;
+    articolo.scontoCliente = clamp((1 - netto / lordo) * 100, 0, max);
+  } else {
+    let s2 = clamp(parseDec(articolo.sconto2 || 0), 0, 100);
+    let base = lordo * (1 - s2 / 100);
+    if (netto > base || !(base > 0)) { s2 = 0; base = lordo; }
+    articolo.sconto2 = s2;
+    articolo.sconto = clamp((1 - netto / base) * 100, 0, 100);
+    articolo.scontoCliente = computeClientDiscountFromCurrent(articolo);
+  }
+  return computeRow(articolo).totaleNettoUnit;
+}
+
+// -------------------- PACCHETTO / PROMO COMBINATA --------------------
+// Nome (titolo del preventivo), note e netto totale da distribuire sugli articoli.
+// Vale solo per il preventivo in corso: il listino non cambia.
+function pacchettoNome() {
+  const e = document.getElementById('pkNome');
+  return e ? String(e.value || '').replace(/\s+/g, ' ').trim() : '';
+}
+
+function pacchettoNote() {
+  const e = document.getElementById('pkNote');
+  if (!e) return [];
+  return String(e.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
+function titoloReport(predefinito) {
+  return pacchettoNome() || predefinito;
+}
+
+// Blocco note (da mettere dopo gli articoli, prima dei totali)
+function bloccoNotePacchetto() {
+  const note = pacchettoNote();
+  return note.length ? `Note:\n${note.join('\n')}\n\n` : '';
+}
+
+// Distribuisce un netto totale sugli articoli in proporzione ai prezzi attuali.
+// Si lavora sul prezzo al cliente (con margine, senza trasporto/installazione);
+// gli eventuali centesimi di arrotondamento vanno sulla riga più cara con quantità 1.
+function distribuisciNettoPacchetto(totaleVoluto) {
+  if (!articoliAggiunti.length) return { ok: false, msg: 'Aggiungi prima gli articoli del pacchetto.' };
+  const target = roundTwo(parseDec(totaleVoluto));
+  if (!(target > 0)) return { ok: false, msg: 'Scrivi il netto totale del pacchetto (es. 2500).' };
+
+  const rows = articoliAggiunti.map(a => computeRow(a));
+  const base = rows.reduce((s, r) => s + r.conMargineUnit * r.qta, 0);
+  if (!(base > 0)) return { ok: false, msg: 'Gli articoli non hanno ancora un prezzo: scrivi prima il netto di ogni riga.' };
+
+  const k = target / base;
+  const voluti = rows.map(r => roundTwo(r.conMargineUnit * k));
+  const somma = voluti.reduce((s, v, i) => s + v * rows[i].qta, 0);
+  const resto = roundTwo(target - somma);
+  if (resto !== 0) {
+    let best = -1;
+    voluti.forEach((v, i) => { if (rows[i].qta === 1 && (best < 0 || v > voluti[best])) best = i; });
+    if (best >= 0) voluti[best] = roundTwo(voluti[best] + resto);
+  }
+
+  articoliAggiunti.forEach((a, i) => {
+    const m = smartSettings.showClientDiscount ? 0 : clamp(parseDec(a.margine || 0), 0, 99.99);
+    applicaNettoDigitato(a, m > 0 ? voluti[i] * (1 - m / 100) : voluti[i]);
+  });
+
+  renderTabellaArticoli();
+  aggiornaTotaliGenerali();
+  updateEquivalentDiscountDisplay();
+
+  const ottenuto = roundTwo(articoliAggiunti.reduce((s, a) => { const r = computeRow(a); return s + r.conMargineUnit * r.qta; }, 0));
+  if (Math.abs(ottenuto - target) >= 0.01) {
+    return { ok: true, ottenuto, msg: `Totale articoli ottenuto: ${formatCurrency(ottenuto)} invece di ${formatCurrency(target)} (alcuni prezzi non possono superare il listino o lo sconto massimo, oppure per gli arrotondamenti). Puoi ritoccare il Netto delle righe a mano.` };
+  }
+  return { ok: true, ottenuto, msg: `Fatto: totale articoli ${formatCurrency(ottenuto)}, trasporto e installazione esclusi. I netti delle righe sono aggiornati.` };
+}
+
+function bindPacchettoUI() {
+  const btn = document.getElementById('pkApplica');
+  const inp = document.getElementById('pkNetto');
+  const esito = document.getElementById('pkEsito');
+  const run = () => {
+    const r = distribuisciNettoPacchetto(inp ? inp.value : 0);
+    if (esito) { esito.textContent = r.msg; esito.classList.toggle('pk-esito--err', !r.ok); }
+  };
+  if (inp) {
+    inp.addEventListener('input', () => { inp.value = sanitizeImportoTyping(inp.value); });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+  }
+  if (btn) btn.addEventListener('click', run);
+}
+
+function azzeraPacchetto() {
+  ['pkNome', 'pkNote', 'pkNetto'].forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
+  const esito = document.getElementById('pkEsito');
+  if (esito) esito.textContent = '';
+}
+
 // -------------------- TABELLA: RENDER 1 VOLTA + UPDATE CELLE --------------------
 function renderTabellaArticoli() {
   const tableBody = document.querySelector("#articoli-table tbody");
@@ -1244,7 +1364,12 @@ function renderTabellaArticoli() {
           data-index="${index}" data-field="margine" />
       </td>
 
-      <td data-col="totaleNetto" class="cell-totaleNetto">${formatCurrency(r.totaleNettoUnit)}</td>
+      <td data-col="totaleNetto" class="cell-totaleNetto">
+        <input class="cell-input cell-netto" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+          title="Prezzo netto: puoi scriverlo direttamente (lo sconto si ricalcola da solo)"
+          value="${fmtDec(r.totaleNettoUnit, 2, false)}"
+          data-index="${index}" data-field="netto" />
+      </td>
 
       <td data-col="trasporto">
         <input class="cell-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
@@ -1283,6 +1408,10 @@ function renderTabellaArticoli() {
   // Delegation: una sola volta (ma sicuro) — rimuovo prima per evitare doppioni
   tableBody.removeEventListener('input', onTableInput, true);
   tableBody.addEventListener('input', onTableInput, true);
+  tableBody.removeEventListener('focusout', onTableBlur, true);
+  tableBody.addEventListener('focusout', onTableBlur, true);
+  tableBody.removeEventListener('focusin', onTableFocus, true);
+  tableBody.addEventListener('focusin', onTableFocus, true);
 
   // Micro stile input (stabilizza layout)
   tableBody.querySelectorAll('input.cell-input').forEach(inp => {
@@ -1301,6 +1430,7 @@ function renderTabellaArticoli() {
 function onTableInput(e) {
   const target = e.target;
   if (!(target instanceof HTMLInputElement)) return;
+  target.__xpSel = false;
 
   const idx = parseInt(target.dataset.index || '-1', 10);
   const field = target.dataset.field || '';
@@ -1308,7 +1438,8 @@ function onTableInput(e) {
 
   // Per i campi testuali decimali: permetti virgola e non distruggere il testo mentre digita
   if (field !== 'quantita') {
-    const cleaned = sanitizeDecimalTyping(target.value);
+    // nel Netto si possono scrivere anche i punti delle migliaia (1.320,00)
+    const cleaned = field === 'netto' ? sanitizeImportoTyping(target.value) : sanitizeDecimalTyping(target.value);
     if (cleaned !== target.value) {
       const pos = target.selectionStart ?? cleaned.length;
       target.value = cleaned;
@@ -1331,6 +1462,18 @@ function onTableInput(e) {
     }
     if (field === "margine") v = clamp(v, 0, 99.99);
     if (field === "costoTrasporto" || field === "costoInstallazione" || field === "venduto") v = Math.max(0, v);
+
+    if (field === "netto") {
+      // netto scritto a mano: si ricalcola lo sconto, poi si aggiorna la riga
+      const effettivo = applicaNettoDigitato(articoliAggiunti[idx], v);
+      if (XPRESS_AGENT && roundTwo(effettivo) > roundTwo(Math.max(0, v)) + 0.004) {
+        agentToast(`Sconto massimo consentito: ${String(AGENT_MAX_DISC).replace('.', ',')}% (netto minimo ${formatCurrency(effettivo)})`);
+      }
+      aggiornaCalcoliRiga(idx);
+      aggiornaTotaliGenerali();
+      updateEquivalentDiscountDisplay();
+      return;
+    }
 
     articoliAggiunti[idx][field] = v;
 
@@ -1362,9 +1505,43 @@ function aggiornaCalcoliRiga(index) {
   const tdPrezzoLordo = row.querySelector('.cell-prezzoLordo');
 
   if (tdPrezzoLordo) tdPrezzoLordo.textContent = formatCurrency(parseDec(articolo.prezzoLordo));
-  if (tdTotaleNetto) tdTotaleNetto.textContent = formatCurrency(r.totaleNettoUnit);
   if (tdGranTot) tdGranTot.textContent = formatCurrency(r.granTotRiga);
   if (tdDiff) tdDiff.textContent = formatCurrency(r.differenza);
+
+  // campi della riga: si aggiornano tutti tranne quello in cui si sta scrivendo
+  const attivo = document.activeElement;
+  const setIn = (field, val) => {
+    const inp = row.querySelector(`input[data-field="${field}"]`);
+    if (inp && inp !== attivo) inp.value = val;
+  };
+  if (tdTotaleNetto && !tdTotaleNetto.querySelector('input')) tdTotaleNetto.textContent = formatCurrency(r.totaleNettoUnit);
+  setIn('netto', fmtDec(r.totaleNettoUnit, 2, false));
+  setIn('sconto', fmtDec(r.sconto1, 2, true));
+  setIn('sconto2', fmtDec(r.sconto2, 2, true));
+  setIn('scontoCliente', fmtDec(parseDec(articolo.scontoCliente || 0), 2, true));
+}
+
+// Entrando nel campo Netto si seleziona il valore: si scrive subito quello nuovo
+function onTableFocus(e) {
+  const t = e.target;
+  if (t instanceof HTMLInputElement && t.dataset.field === 'netto') selezionaAlFocus(t);
+}
+
+// Seleziona il contenuto appena entrati nel campo (dopo il tocco), ma non se si è già
+// iniziato a scrivere: così il primo tasto sostituisce il valore senza perdere caratteri.
+function selezionaAlFocus(inp) {
+  inp.__xpSel = true;
+  try { inp.select(); } catch (_) {}
+  setTimeout(() => { if (inp.__xpSel && document.activeElement === inp) { try { inp.select(); } catch (_) {} } inp.__xpSel = false; }, 0);
+}
+
+// Uscendo dal campo Netto si mostra il valore effettivo (formattato)
+function onTableBlur(e) {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement) || t.dataset.field !== 'netto') return;
+  const idx = parseInt(t.dataset.index || '-1', 10);
+  const art = articoliAggiunti[idx];
+  if (art) t.value = fmtDec(computeRow(art).totaleNettoUnit, 2, false);
 }
 
 function aggiornaCalcoliRighe() {
@@ -1392,6 +1569,7 @@ function svuotaPreventivo() {
   aggiornaTotaliGenerali();
   updateEquivalentDiscountDisplay();
   annullaArticoloManuale(); // Chiude la riga di input manuale se aperta
+  azzeraPacchetto();        // nuovo preventivo: niente nome/note del pacchetto precedente
 }
 
 // -------------------- TOTALI --------------------
@@ -1459,6 +1637,9 @@ function aggiornaTotaliGenerali() {
 }
 
 // -------------------- MANUALE --------------------
+let manualeImmagine = '';          // foto scelta per la riga manuale (dataURL)
+let manualeNettoDigitato = null;   // netto scritto a mano nella riga manuale (o null)
+
 function mostraFormArticoloManuale() {
   const tableBody = document.querySelector("#articoli-table tbody");
   if (!tableBody) return;
@@ -1467,8 +1648,19 @@ function mostraFormArticoloManuale() {
   const row = document.createElement("tr");
   row.id = "manual-input-row";
 
+  manualeImmagine = '';
+  manualeNettoDigitato = null;
+  const accettaPdf = !!window.pdfjsLib;
   row.innerHTML = `
-    <td data-col="codice"><input type="text" id="manualCodice" placeholder="Codice" /></td>
+    <td data-col="codice">
+      <input type="text" id="manualCodice" placeholder="Codice" />
+      <span class="xp-man-foto">
+        <label class="xp-man-foto-btn" title="Aggiungi la foto dell'articolo (JPG, PNG${accettaPdf ? ' o depliant PDF' : ''})">📷 Foto
+          <input type="file" id="manualFoto" accept="image/*${accettaPdf ? ',application/pdf,.pdf' : ''}" hidden />
+        </label>
+        <span id="manualFotoPrev" class="xp-man-foto-prev" hidden></span>
+      </span>
+    </td>
     <td data-col="descrizione"><input type="text" id="manualDescrizione" placeholder="Descrizione" /></td>
 
     <td data-col="prezzoLordo"><input type="text" inputmode="decimal" id="manualPrezzo" placeholder="€" value="0" /></td>
@@ -1480,7 +1672,7 @@ function mostraFormArticoloManuale() {
 
     <td data-col="margine"><input type="text" inputmode="decimal" id="manualMargine" placeholder="%" value="0" /></td>
 
-    <td data-col="totaleNetto"><span id="manualTotale">—</span></td>
+    <td data-col="totaleNetto"><input type="text" inputmode="decimal" id="manualNetto" placeholder="Netto €" title="Prezzo netto: puoi scriverlo direttamente" /></td>
 
     <td data-col="trasporto"><input type="text" inputmode="decimal" id="manualTrasporto" placeholder="€" value="0" /></td>
     <td data-col="installazione"><input type="text" inputmode="decimal" id="manualInstallazione" placeholder="€" value="0" /></td>
@@ -1508,15 +1700,94 @@ function mostraFormArticoloManuale() {
     if (!el) return;
     el.addEventListener("input", () => {
       if (el.type === 'text') el.value = sanitizeDecimalTyping(el.value);
+      // cambiano prezzo/sconti/margine: il netto torna calcolato
+      if (/^manual(Prezzo|Sconto1|Sconto2|ScontoCliente|Margine)$/.test(id)) manualeNettoDigitato = null;
       calcolaRigaManuale();
     });
   });
 
+  // Netto scritto a mano: si ricavano lo sconto (o il lordo, se manca) e si aggiornano i campi
+  const netEl = document.getElementById("manualNetto");
+  if (netEl) {
+    netEl.addEventListener("input", () => {
+      netEl.__xpSel = false;
+      netEl.value = sanitizeImportoTyping(netEl.value);
+      const tmp = leggiRigaManuale();
+      manualeNettoDigitato = netEl.value.trim() ? parseDec(netEl.value) : null;
+      applicaNettoDigitato(tmp, parseDec(netEl.value));
+      const put = (id, v) => { const x = document.getElementById(id); if (x) x.value = v; };
+      put("manualPrezzo", fmtDec(parseDec(tmp.prezzoLordo), 2, true) || "0");
+      put("manualSconto1", fmtDec(parseDec(tmp.sconto), 2, true) || "0");
+      put("manualSconto2", fmtDec(parseDec(tmp.sconto2), 2, true) || "0");
+      put("manualScontoCliente", fmtDec(parseDec(tmp.scontoCliente), 2, true) || "0");
+      calcolaRigaManuale();
+    });
+    netEl.addEventListener("blur", () => calcolaRigaManuale(true));
+    netEl.addEventListener("focus", () => selezionaAlFocus(netEl));
+  }
+
+  // Foto dell'articolo (immagine o depliant PDF): resta nel preventivo e va in stampa
+  const fotoEl = document.getElementById("manualFoto");
+  if (fotoEl) {
+    fotoEl.addEventListener("change", async () => {
+      const f = fotoEl.files && fotoEl.files[0];
+      try { fotoEl.value = ''; } catch (_) {}
+      if (!f) return;
+      const prev = document.getElementById("manualFotoPrev");
+      if (prev) { prev.hidden = false; prev.textContent = '…'; }
+      try {
+        const codice = (document.getElementById("manualCodice") || {}).value || '';
+        manualeImmagine = await preparaImmagineArticolo(f, codice);
+        if (prev) {
+          prev.textContent = '';
+          const img = new Image();
+          img.alt = 'Foto articolo';
+          img.src = manualeImmagine;
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.className = 'xp-man-foto-rm';
+          rm.title = 'Togli la foto';
+          rm.textContent = '✕';
+          rm.onclick = () => { manualeImmagine = ''; prev.textContent = ''; prev.hidden = true; };
+          prev.appendChild(img);
+          prev.appendChild(rm);
+        }
+      } catch (e) {
+        console.warn('[Manuale] foto non caricata', e);
+        manualeImmagine = '';
+        if (prev) { prev.textContent = ''; prev.hidden = true; }
+        alert(e && e.message ? e.message : "Impossibile usare questo file come foto. Prova con un JPG o PNG.");
+      }
+    });
+  }
+
   applyColumnVisibility();
-  calcolaRigaManuale();
+  calcolaRigaManuale(true);
 }
 
-function calcolaRigaManuale() {
+// Foto per un articolo manuale -> dataURL JPEG ridimensionato (stesso formato delle miniature)
+function preparaImmagineArticolo(file, codice) {
+  if (window.XpressPDF && typeof window.XpressPDF.immagineDaFile === 'function') {
+    return window.XpressPDF.immagineDaFile(file, codice);
+  }
+  return Promise.reject(new Error("Foto non disponibile in questa versione dell'app."));
+}
+
+// Valori correnti della riga manuale come oggetto articolo
+function leggiRigaManuale() {
+  const v = id => (document.getElementById(id) || {}).value;
+  return {
+    manuale: true,
+    prezzoLordo: parseDec(v("manualPrezzo")),
+    sconto: clamp(parseDec(v("manualSconto1")), 0, 100),
+    sconto2: clamp(parseDec(v("manualSconto2")), 0, 100),
+    scontoCliente: clamp(parseDec(v("manualScontoCliente")), 0, 100),
+    margine: clamp(parseDec(v("manualMargine")), 0, 99.99)
+  };
+}
+
+function calcolaRigaManuale(aggiornaNetto) {
+  if (!document.getElementById("manualPrezzo")) return;
   const prezzoLordo = parseDec(document.getElementById("manualPrezzo").value);
 
   const sconto1 = clamp(parseDec(document.getElementById("manualSconto1").value), 0, 100);
@@ -1533,7 +1804,14 @@ function calcolaRigaManuale() {
   let conMargine = 0;
   let nettoMostrato = 0;
 
-  if (smartSettings.showClientDiscount) {
+  if (manualeNettoDigitato !== null) {
+    // netto scritto a mano: stesso calcolo che avrà la riga una volta aggiunta
+    const tmp = leggiRigaManuale();
+    applicaNettoDigitato(tmp, manualeNettoDigitato);
+    const r = computeRow({ ...tmp, quantita: 1 });
+    conMargine = r.conMargineUnit;
+    nettoMostrato = r.totaleNettoUnit;
+  } else if (smartSettings.showClientDiscount) {
     conMargine = roundTwo(prezzoLordo * (1 - scontoCliente / 100));
     nettoMostrato = conMargine;
   } else {
@@ -1545,7 +1823,10 @@ function calcolaRigaManuale() {
   const granTot = roundTwo((conMargine + trasporto + installazione) * quantita);
   const differenza = roundTwo(venduto - granTot);
 
-  document.getElementById("manualTotale").textContent = formatCurrency(nettoMostrato);
+  const netEl = document.getElementById("manualNetto");
+  if (netEl && (aggiornaNetto === true || document.activeElement !== netEl)) {
+    netEl.value = nettoMostrato > 0 ? fmtDec(nettoMostrato, 2, false) : '';
+  }
   document.getElementById("manualGranTotale").textContent = formatCurrency(granTot);
   document.getElementById("manualDifferenza").textContent = formatCurrency(differenza);
 }
@@ -1577,16 +1858,24 @@ function aggiungiArticoloManuale() {
     costoTrasporto,
     costoInstallazione,
     quantita,
-    venduto
+    venduto,
+    manuale: true
   };
+  if (manualeImmagine) nuovoArticolo.immagine = manualeImmagine;
+  // trasporto/installazione scritti nella riga manuale: il calcolo automatico non li sovrascrive
+  if (costoTrasporto > 0) nuovoArticolo.__trManuale = true;
+  if (costoInstallazione > 0) nuovoArticolo.__insManuale = true;
 
-  // se la modalità è attiva, allinea scontoCliente equivalente
+  // modalità "Sconto cliente": vale lo sconto cliente scritto nella riga
+  // (sconti interni e margine sono nascosti e non devono sovrascriverlo)
   if (smartSettings.showClientDiscount) {
-    nuovoArticolo.scontoCliente = computeClientDiscountFromCurrent(nuovoArticolo);
     nuovoArticolo.sconto = 0;
     nuovoArticolo.sconto2 = 0;
     nuovoArticolo.margine = 0;
   }
+
+  // netto scritto a mano: si riapplica sui valori esatti (gli sconti a video sono arrotondati)
+  if (manualeNettoDigitato !== null) applicaNettoDigitato(nuovoArticolo, manualeNettoDigitato);
 
   articoliAggiunti.push(nuovoArticolo);
 
@@ -1599,11 +1888,13 @@ function aggiungiArticoloManuale() {
 function annullaArticoloManuale() {
   const row = document.getElementById("manual-input-row");
   if (row) row.remove();
+  manualeImmagine = '';
+  manualeNettoDigitato = null;
 }
 
 // -------------------- REPORTS --------------------
 function generaReportSmartCliente() {
-  let report = "PREVENTIVO / ORDINE\n\n";
+  let report = `${titoloReport("PREVENTIVO / ORDINE")}\n\n`;
   let imponibile = 0;
 
   const checkboxServizi = document.getElementById("toggleMostraServizi");
@@ -1635,6 +1926,7 @@ function generaReportSmartCliente() {
   });
 
   imponibile = roundTwo(imponibile);
+  report += bloccoNotePacchetto();
 
   const vatRate = clamp(parseDec(smartSettings.vatRate ?? 22), 0, 100);
   const iva = roundTwo(imponibile * (vatRate / 100));
@@ -1658,7 +1950,7 @@ function generaReportSmartCliente() {
 function generaReportTesto() {
   if (smartSettings.smartMode) return generaReportSmartCliente();
 
-  let report = "Report Articoli:\n\n";
+  let report = `${titoloReport("Report Articoli:")}\n\n`;
   let totaleSenzaServizi = 0;
   let totaleConServizi = 0;
   let sommaDifferenze = 0;
@@ -1707,6 +1999,7 @@ function generaReportTesto() {
     report += `\n`;
   });
 
+  report += bloccoNotePacchetto();
   righeTotaliServizi(roundTwo(totaleSenzaServizi), roundTwo(totaleConServizi), totTr, totIns)
     .forEach(riga => { report += `${riga}\n`; });
 
@@ -1752,7 +2045,7 @@ function generaPDFReport() {
 function generaReportTestoSenzaMargine() {
   if (smartSettings.smartMode) return generaReportSmartCliente();
 
-  let report = "Report Articoli (senza Margine):\n\n";
+  let report = `${titoloReport("Report Articoli (senza Margine):")}\n\n`;
   let totaleSenzaServizi = 0;
   let totaleConServizi = 0;
 
@@ -1810,6 +2103,7 @@ function generaReportTestoSenzaMargine() {
     report += `Totale: ${formatCurrency(granTotaleFinal)}\n\n`;
   });
 
+  report += bloccoNotePacchetto();
   righeTotaliServizi(roundTwo(totaleSenzaServizi), roundTwo(totaleConServizi), totTr, totIns)
     .forEach(riga => { report += `${riga}\n`; });
 
