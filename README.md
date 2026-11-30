@@ -22,6 +22,21 @@ report TXT/WhatsApp), **più il listino PDF con le immagini degli articoli**.
 
 Report WhatsApp e TXT restano solo testo (come nell'originale): le immagini sono nella stampa.
 
+## Prezzo netto, articoli fuori listino e pacchetti promo
+
+- **Netto scritto a mano**: la colonna «Netto» della tabella si può modificare. Si scrive il
+  prezzo netto (anche `1.320,00`) e l'app ricava lo sconto dal prezzo lordo, così report,
+  «sconto applicato» e stampa restano coerenti. Vale solo per il preventivo in corso.
+- **Articolo manuale con foto**: nella riga «Aggiungi Articolo Manualmente» c'è il pulsante
+  **📷 Foto** (JPG/PNG o depliant PDF: dal PDF si ritaglia la foto del prodotto). La foto
+  compare accanto al codice e nella stampa/PDF come quella degli articoli del listino.
+  Anche qui si può scrivere direttamente il netto: senza prezzo lordo, il lordo = netto.
+- **Pacchetto / promo combinata**: nome (diventa il titolo del preventivo), note (es.
+  «Helper B già montato», «Trasporto con scarico») e, se serve, un netto totale da
+  distribuire sugli articoli in proporzione («Distribuisci sul pacchetto»).
+  Esempio: B 224 2 vel 1.320 + Helper B 480 + B 300 700 = 2.500 € + trasporto 100 €,
+  mentre la B 300 venduta da sola resta al suo netto normale.
+
 ## Destinazione e trasporto automatico
 
 - Riquadro **Destinazione e trasporto** prima della scelta degli articoli: CAP o comune

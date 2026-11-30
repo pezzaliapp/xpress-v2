@@ -282,3 +282,38 @@ body.xp-noscroll{ overflow: hidden; }
 .xp-logo-actions input[type="file"]{ max-width: 100%; }
 .xp-logo-actions button{ margin: 0; max-width: 220px; }
 .xp-logo-actions button[hidden]{ display: none !important; }
+
+/* ---------- Articolo manuale: foto accanto al codice ---------- */
+.xp-man-foto{ display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.xp-man-foto-btn{
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border: 1px solid var(--line, #ccc); border-radius: 8px;
+  background: #fff; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.xp-man-foto-prev{ position: relative; display: inline-flex; width: 64px; height: 64px;
+  border: 1px solid var(--line, #ccc); border-radius: 8px; background: #fff; overflow: hidden;
+  align-items: center; justify-content: center; font-size: 13px; }
+.xp-man-foto-prev[hidden]{ display: none !important; }
+.xp-man-foto-prev img{ max-width: 100%; max-height: 100%; object-fit: contain; }
+.xp-man-foto-rm{
+  position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; min-height: 0 !important;
+  padding: 0 !important; margin: 0 !important; border-radius: 50% !important; font-size: 11px; line-height: 20px;
+  background: rgba(0,0,0,.6) !important; color: #fff !important; border: 0 !important;
+}
+
+/* ---------- Colonna Netto modificabile ---------- */
+#articoli-table input.cell-netto{ font-weight: 600; }
+
+/* ---------- Pacchetto / promo combinata ---------- */
+.xp-pacchetto{ margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--line, #ddd); border-radius: 10px; background: #fffdf3; }
+.xp-pacchetto summary{ cursor: pointer; font-weight: 600; }
+.xp-pacchetto[open] summary{ margin-bottom: 8px; }
+.xp-pacchetto label{ display: block; margin: 8px 0 4px; font-size: 14px; }
+.xp-pacchetto input[type="text"], .xp-pacchetto textarea{ width: 100%; box-sizing: border-box; }
+.xp-pacchetto textarea{ font: inherit; padding: 6px 8px; border: 1px solid var(--line, #ccc); border-radius: 8px; resize: vertical; }
+.xp-pacchetto .pk-row{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.xp-pacchetto .pk-row input{ flex: 1 1 140px; width: auto; }
+.pk-esito{ margin: 8px 0 0; font-size: 13px; color: #2e7d32; }
+.pk-esito:empty{ display: none; }
+.pk-esito--err{ color: #c62828; }
+.xp-man-foto-btn input[type="file"]{ display: none !important; }

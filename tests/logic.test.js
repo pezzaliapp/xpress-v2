@@ -57,7 +57,8 @@ const els = {
   smartEquivalentDiscount: makeEl('span', 'smartEquivalentDiscount'),
   savedCsvInfo: makeEl('div', 'savedCsvInfo'),
   listinoSelect: makeEl('select', 'listinoSelect'),
-  searchListino: makeEl('input', 'searchListino')
+  searchListino: makeEl('input', 'searchListino'),
+  'report-section': makeEl('section', 'report-section')
 };
 
 const document_ = {
@@ -146,6 +147,38 @@ check('computeRow servizi = 80', r.serviziUnit === 80, r.serviziUnit);
 check('computeRow totale riga (960+80)*2 = 2080', r.granTotRiga === 2080, r.granTotRiga);
 check('computeRow qta minima 1', computeRow({prezzoLordo:100, quantita:0}).qta === 1);
 check('computeRow sconto >100 viene limitato', computeRow({prezzoLordo:100, sconto:150}).totaleNettoUnit === 0);
+
+/* ---- Netto scritto a mano e pacchetto combinato ---- */
+{
+  const a = { prezzoLordo: 3300, sconto: 0, sconto2: 0, margine: 0, quantita: 1 };
+  const n = applicaNettoDigitato(a, 1320);
+  check('netto a mano 1320 su lordo 3300 -> sconto 60%', n === 1320 && Math.abs(a.sconto - 60) < 1e-9, [n, a.sconto]);
+  const b = { prezzoLordo: 1000, sconto: 0, sconto2: 10, margine: 0 };
+  check('netto a mano con Sc.2: 720 -> Sc.1 20%, Sc.2 resta 10%', applicaNettoDigitato(b, 720) === 720 && Math.abs(b.sconto - 20) < 1e-9 && b.sconto2 === 10, [b.sconto, b.sconto2]);
+  const c = { prezzoLordo: 3300 };
+  check('netto non tondo 1234 resta esatto', applicaNettoDigitato(c, 1234) === 1234, computeRow(c).totaleNettoUnit);
+  const d = { prezzoLordo: 0, manuale: true };
+  check('manuale senza lordo: lordo = netto 700, sconto 0', applicaNettoDigitato(d, 700) === 700 && d.prezzoLordo === 700 && d.sconto === 0, d);
+  const e = { prezzoLordo: 500 };
+  check('listino: netto oltre il lordo si ferma al lordo', applicaNettoDigitato(e, 800) === 500 && e.prezzoLordo === 500, e);
+  check('netto "1.320,00" letto come 1320', applicaNettoDigitato({ prezzoLordo: 3300 }, parseDec(sanitizeImportoTyping('1.320,00'))) === 1320);
+  smartSettings.showClientDiscount = true;
+  const f = { prezzoLordo: 3300 };
+  check('sconto cliente: netto 1320 -> Sc.Cliente 60%', applicaNettoDigitato(f, 1320) === 1320 && Math.abs(f.scontoCliente - 60) < 1e-9, f.scontoCliente);
+  smartSettings.showClientDiscount = false;
+
+  articoliAggiunti = [
+    { codice: '00101083', prezzoLordo: 3300, sconto: 50, quantita: 1 },
+    { codice: '20100387', prezzoLordo: 1200, sconto: 50, quantita: 1 },
+    { codice: '01101027', prezzoLordo: 1000, sconto: 0, quantita: 1, manuale: true }
+  ];
+  const r = distribuisciNettoPacchetto('2500');
+  const tot = articoliAggiunti.reduce((s, x) => s + computeRow(x).conMargineUnit * computeRow(x).qta, 0);
+  check('pacchetto: netto totale 2500 distribuito esatto', r.ok && Math.abs(tot - 2500) < 0.001, [r.msg, tot]);
+  check('pacchetto senza importo -> messaggio di errore', distribuisciNettoPacchetto('').ok === false);
+  articoliAggiunti = [];
+  check('pacchetto vuoto -> messaggio di errore', distribuisciNettoPacchetto('100').ok === false);
+}
 check('computeRow differenza venduto', computeRow({prezzoLordo:100, quantita:1, venduto:150}).differenza === 50);
 
 /* --- modalità Sconto Cliente: prezzo finale invariato --- */
